@@ -23,6 +23,11 @@
         <span class="sep"></span>
         <button id="clearBtn" title="Clear canvas">Clear</button>
         <span class="spacer"></span>
+        <button id="openFileBtn" title="Open a saved drawing">Open file</button>
+        <button id="saveFileBtn" title="Save drawing as a file">Save file</button>
+        <input type="file" id="fileInput" accept=".json,application/json" hidden>
+        <button id="importBtn" title="Turn an image into pixel art">Import image</button>
+        <input type="file" id="imageInput" accept="image/*" hidden>
         <button id="saveBtn" title="Export as transparent PNG">Save PNG</button>
     </div>
 
@@ -104,7 +109,26 @@
         </aside>
     </div>
 
-       <div id="settingsModal" class="modal" hidden>
+    <div class="frame-bar">
+        <button id="addFrameBtn" title="New blank frame">+ New</button>
+        <button id="dupFrameBtn" title="Copy this frame">Duplicate</button>
+        <button id="delFrameBtn" title="Delete this frame">Delete</button>
+        <label class="fps">
+            Speed
+            <select id="fpsSelect">
+                <option value="2">2 fps</option>
+                <option value="4">4 fps</option>
+                <option value="6">6 fps</option>
+                <option value="8" selected>8 fps</option>
+                <option value="12">12 fps</option>
+                <option value="24">24 fps</option>
+            </select>
+        </label>
+        <button id="gifBtn" title="Export all frames as an animated GIF">Export GIF</button>
+        <div id="frameStrip" class="frame-strip"></div>
+    </div>
+
+    <div id="settingsModal" class="modal" hidden>
         <div class="modal-box">
             <div class="modal-header">
                 <h2>Settings</h2>
@@ -153,7 +177,7 @@
             </div>
             <div class="modal-body">
                 <p>Pixora is a simple and lightweight pixel art drawing website.</p>
-                <p>It was made with help from AI assistants (Copilot (made by Microsoft) and Claude (made by Anthropic), but I also worked on it a lot myself, with some help from my teacher.</p>
+                <p>It was made with help from AI assistants Copilot (made by Microsoft) and Claude (made by Anthropic), but I also worked on it a lot myself, with some help from my teacher.</p>
                 <p>I'm only a first-grade student and haven't learnt much yet. But I will try to cut down on AI use.</p>
                 <p>inspired by Krita.</p>
                 <p>Made By Trucken?!</p>

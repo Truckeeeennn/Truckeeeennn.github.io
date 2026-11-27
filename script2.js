@@ -115,6 +115,17 @@ const themeColors = document.getElementById("themeColors");
 const resetThemeBtn = document.getElementById("resetThemeBtn");
 const subModals = document.querySelectorAll(".modal.sub");
 const openButtons = document.querySelectorAll("[data-open]");
+const saveFileBtn = document.getElementById("saveFileBtn");
+const openFileBtn = document.getElementById("openFileBtn");
+const fileInput = document.getElementById("fileInput");
+const importBtn = document.getElementById("importBtn");
+const imageInput = document.getElementById("imageInput");
+const frameStrip = document.getElementById("frameStrip");
+const addFrameBtn = document.getElementById("addFrameBtn");
+const dupFrameBtn = document.getElementById("dupFrameBtn");
+const delFrameBtn = document.getElementById("delFrameBtn");
+const fpsSelect = document.getElementById("fpsSelect");
+const gifBtn = document.getElementById("gifBtn");
 
 let size = 16;
 let pixels = [];
@@ -144,6 +155,9 @@ let recentColors = [];
 let keybinds = { ...DEFAULT_KEYS };
 let rebinding = null;
 let theme = { ...THEMES.Dark };
+let frames = [];
+let currentFrame = 0;
+let thumbCanvases = [];
 
 function blankPixels() {
     return new Array(size * size).fill(null);
@@ -181,25 +195,41 @@ function render() {
 }
 
 function save() {
+    frames[currentFrame] = pixels;
     try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({ size, pixels }));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ size, frames, current: currentFrame }));
     } catch (error) {
         console.error("Could not save:", error);
     }
+    updateThumb();
 }
 
 function load() {
     try {
         const data = JSON.parse(localStorage.getItem(STORAGE_KEY));
-        if (data && data.size * data.size === data.pixels.length) {
+
+        if (data && Array.isArray(data.frames) && data.frames.length > 0 &&
+            data.frames.every((f) => Array.isArray(f) && f.length === data.size * data.size)) {
+            size = data.size;
+            frames = data.frames;
+            currentFrame = clamp(data.current || 0, 0, frames.length - 1);
+            pixels = frames[currentFrame];
+            return;
+        }
+
+        if (data && data.pixels && data.size * data.size === data.pixels.length) {
             size = data.size;
             pixels = data.pixels;
+            frames = [pixels];
+            currentFrame = 0;
             return;
         }
     } catch (error) {
         console.error("Could not load:", error);
     }
     pixels = blankPixels();
+    frames = [pixels];
+    currentFrame = 0;
 }
 
 function saveRecent() {
@@ -886,9 +916,12 @@ sizeSelect.addEventListener("change", () => {
     clearSelection();
     sizeSelect.blur();
     pixels = blankPixels();
+    frames = [pixels];
+    currentFrame = 0;
     undoStack = [];
     redoStack = [];
     buildGrid();
+    renderFrames();
     render();
     resetView();
     save();
@@ -959,6 +992,398 @@ function pastePixels() {
     render();
     save();
     showSelection();
+}
+
+function syncFrame() {
+    frames[currentFrame] = pixels;
+}
+
+function drawThumb(canvas, data) {
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    const image = ctx.createImageData(size, size);
+    const d = image.data;
+    for (let i = 0; i < data.length; i++) {
+        const color = data[i];
+        if (!color) continue;
+        const n = i * 4;
+        d[n] = parseInt(color.slice(1, 3), 16);
+        d[n + 1] = parseInt(color.slice(3, 5), 16);
+        d[n + 2] = parseInt(color.slice(5, 7), 16);
+        d[n + 3] = 255;
+    }
+    ctx.putImageData(image, 0, 0);
+}
+
+function updateThumb() {
+    const canvas = thumbCanvases[currentFrame];
+    if (canvas) drawThumb(canvas, pixels);
+}
+
+function renderFrames() {
+    frameStrip.innerHTML = "";
+    thumbCanvases = [];
+
+    frames.forEach((data, i) => {
+        const btn = document.createElement("button");
+        btn.classList.add("frame-thumb");
+        btn.classList.toggle("active", i === currentFrame);
+        btn.title = `Frame ${i + 1}`;
+
+        const canvas = document.createElement("canvas");
+        drawThumb(canvas, i === currentFrame ? pixels : data);
+
+        const label = document.createElement("span");
+        label.textContent = i + 1;
+
+        btn.append(canvas, label);
+        btn.addEventListener("click", () => {
+            if (i !== currentFrame) goToFrame(i);
+        });
+        frameStrip.appendChild(btn);
+        thumbCanvases.push(canvas);
+    });
+
+    delFrameBtn.disabled = frames.length === 1;
+
+    const active = frameStrip.children[currentFrame];
+    if (active) active.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+function goToFrame(i) {
+    syncFrame();
+    currentFrame = i;
+    pixels = frames[i];
+    clearSelection();
+    undoStack = [];
+    redoStack = [];
+    updateHistoryButtons();
+    render();
+    save();
+    renderFrames();
+}
+
+function addFrame() {
+    syncFrame();
+    frames.splice(currentFrame + 1, 0, blankPixels());
+    goToFrame(currentFrame + 1);
+}
+
+function duplicateFrame() {
+    syncFrame();
+    frames.splice(currentFrame + 1, 0, pixels.slice());
+    goToFrame(currentFrame + 1);
+}
+
+function deleteFrame() {
+    if (frames.length === 1) return;
+    if (!confirm("Delete this frame?")) return;
+
+    syncFrame();
+    frames.splice(currentFrame, 1);
+    currentFrame = Math.min(currentFrame, frames.length - 1);
+    pixels = frames[currentFrame];
+    clearSelection();
+    undoStack = [];
+    redoStack = [];
+    updateHistoryButtons();
+    render();
+    save();
+    renderFrames();
+}
+
+function quantizeColor(hex) {
+    const level = (v) => Math.round((v / 255) * 5) * 51;
+    const r = level(parseInt(hex.slice(1, 3), 16));
+    const g = level(parseInt(hex.slice(3, 5), 16));
+    const b = level(parseInt(hex.slice(5, 7), 16));
+    return "#" + toHex(r) + toHex(g) + toHex(b);
+}
+
+function lzwEncode(indices, minCodeSize) {
+    const clearCode = 1 << minCodeSize;
+    const endCode = clearCode + 1;
+    const bytes = [];
+    let bitBuffer = 0;
+    let bitCount = 0;
+    let codeSize = minCodeSize + 1;
+    let nextCode = endCode + 1;
+    let table = new Map();
+
+    function emit(code) {
+        bitBuffer |= code << bitCount;
+        bitCount += codeSize;
+        while (bitCount >= 8) {
+            bytes.push(bitBuffer & 255);
+            bitBuffer >>= 8;
+            bitCount -= 8;
+        }
+    }
+
+    emit(clearCode);
+    let prefix = indices[0];
+
+    for (let i = 1; i < indices.length; i++) {
+        const k = indices[i];
+        const key = (prefix << 8) | k;
+        const found = table.get(key);
+
+        if (found !== undefined) {
+            prefix = found;
+            continue;
+        }
+
+        emit(prefix);
+
+        if (nextCode === 4096) {
+            emit(clearCode);
+            table = new Map();
+            nextCode = endCode + 1;
+            codeSize = minCodeSize + 1;
+        } else {
+            if (nextCode >= (1 << codeSize)) codeSize++;
+            table.set(key, nextCode++);
+        }
+        prefix = k;
+    }
+
+    emit(prefix);
+    emit(endCode);
+    if (bitCount > 0) bytes.push(bitBuffer & 255);
+    return bytes;
+}
+
+function exportGif() {
+    syncFrame();
+
+    const used = new Set();
+    frames.forEach((f) => f.forEach((c) => {
+        if (c) used.add(c);
+    }));
+
+    const reduce = used.size > 255;
+    const cache = new Map();
+    const fix = (c) => {
+        if (!reduce) return c;
+        if (!cache.has(c)) cache.set(c, quantizeColor(c));
+        return cache.get(c);
+    };
+
+    const palette = new Map();
+    used.forEach((c) => {
+        const color = fix(c);
+        if (!palette.has(color)) palette.set(color, palette.size + 1);
+    });
+
+    const count = palette.size + 1;
+    let bits = 2;
+    while ((1 << bits) < count) bits++;
+
+    const scale = Math.max(1, Math.floor(640 / size));
+    const width = size * scale;
+    const delay = Math.max(2, Math.round(100 / parseInt(fpsSelect.value)));
+
+    const bytes = [];
+    const word = (n) => bytes.push(n & 255, (n >> 8) & 255);
+    const text = (s) => {
+        for (const ch of s) bytes.push(ch.charCodeAt(0));
+    };
+
+    text("GIF89a");
+    word(width);
+    word(width);
+    bytes.push(0x80 | 0x70 | (bits - 1), 0, 0);
+
+    bytes.push(0, 0, 0);
+    for (const color of palette.keys()) {
+        bytes.push(
+            parseInt(color.slice(1, 3), 16),
+            parseInt(color.slice(3, 5), 16),
+            parseInt(color.slice(5, 7), 16)
+        );
+    }
+    for (let i = count; i < (1 << bits); i++) bytes.push(0, 0, 0);
+
+    bytes.push(0x21, 0xff, 11);
+    text("NETSCAPE2.0");
+    bytes.push(3, 1, 0, 0, 0);
+
+    frames.forEach((frame) => {
+        bytes.push(0x21, 0xf9, 4, 9);
+        word(delay);
+        bytes.push(0, 0);
+
+        bytes.push(0x2c);
+        word(0);
+        word(0);
+        word(width);
+        word(width);
+        bytes.push(0);
+
+        const indices = new Uint8Array(width * width);
+        for (let y = 0; y < width; y++) {
+            const row = Math.floor(y / scale) * size;
+            for (let x = 0; x < width; x++) {
+                const color = frame[row + Math.floor(x / scale)];
+                indices[y * width + x] = color ? palette.get(fix(color)) : 0;
+            }
+        }
+
+        bytes.push(bits);
+        const data = lzwEncode(indices, bits);
+        for (let i = 0; i < data.length; i += 255) {
+            const chunk = data.slice(i, i + 255);
+            bytes.push(chunk.length, ...chunk);
+        }
+        bytes.push(0);
+    });
+
+    bytes.push(0x3b);
+
+    const blob = new Blob([new Uint8Array(bytes)], { type: "image/gif" });
+    const link = document.createElement("a");
+    link.download = "animation.gif";
+    link.href = URL.createObjectURL(blob);
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+
+    if (reduce) alert("This drawing has more than 255 colors, so the GIF uses a reduced set of colors.");
+}
+
+function saveFile() {
+    syncFrame();
+    const data = { app: "pixora", version: 1, size, frames };
+    const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
+    const link = document.createElement("a");
+    link.download = "drawing.pixora.json";
+    link.href = URL.createObjectURL(blob);
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function isValidColor(color) {
+    return color === null || (typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color));
+}
+
+function loadFile(file) {
+    const reader = new FileReader();
+
+    reader.onload = () => {
+        try {
+            const data = JSON.parse(reader.result);
+            const sizes = [...sizeSelect.options].map((option) => parseInt(option.value));
+
+            const valid = data && sizes.includes(data.size) &&
+                Array.isArray(data.frames) &&
+                data.frames.length > 0 &&
+                data.frames.every((f) => Array.isArray(f) &&
+                    f.length === data.size * data.size &&
+                    f.every(isValidColor));
+
+            if (!valid) {
+                alert("That file isn't a valid Pixora drawing.");
+                return;
+            }
+
+            const hasDrawing = frames.some((f) => f.some((p) => p !== null)) || pixels.some((p) => p !== null);
+            if (hasDrawing && !confirm("Opening a file will replace your drawing. Continue?")) return;
+
+            clearSelection();
+            size = data.size;
+            frames = data.frames.map((f) => f.slice());
+            currentFrame = 0;
+            pixels = frames[0];
+            undoStack = [];
+            redoStack = [];
+            sizeSelect.value = size;
+            buildGrid();
+            render();
+            resetView();
+            save();
+            renderFrames();
+            updateHistoryButtons();
+        } catch (error) {
+            alert("Could not read that file.");
+            console.error("Could not open file:", error);
+        }
+    };
+
+    reader.readAsText(file);
+}
+
+saveFileBtn.addEventListener("click", saveFile);
+openFileBtn.addEventListener("click", () => fileInput.click());
+
+fileInput.addEventListener("change", () => {
+    const file = fileInput.files[0];
+    if (file) loadFile(file);
+    fileInput.value = "";
+});
+
+importBtn.addEventListener("click", () => imageInput.click());
+addFrameBtn.addEventListener("click", addFrame);
+dupFrameBtn.addEventListener("click", duplicateFrame);
+delFrameBtn.addEventListener("click", deleteFrame);
+gifBtn.addEventListener("click", exportGif);
+fpsSelect.addEventListener("change", () => fpsSelect.blur());
+
+imageInput.addEventListener("change", () => {
+    const file = imageInput.files[0];
+    if (file) importImage(file);
+    imageInput.value = "";
+});
+
+function toHex(n) {
+    return n.toString(16).padStart(2, "0");
+}
+
+function importImage(file) {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+
+    img.onload = () => {
+        URL.revokeObjectURL(url);
+
+        if (!img.width || !img.height) {
+            alert("Could not read that image.");
+            return;
+        }
+
+        const scale = Math.min(size / img.width, size / img.height);
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const x = Math.floor((size - w) / 2);
+        const y = Math.floor((size - h) / 2);
+
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        ctx.imageSmoothingEnabled = img.width > size || img.height > size;
+        ctx.drawImage(img, x, y, w, h);
+
+        const data = ctx.getImageData(0, 0, size, size).data;
+        const next = blankPixels();
+        for (let i = 0; i < next.length; i++) {
+            const n = i * 4;
+            if (data[n + 3] < 128) continue;
+            next[i] = "#" + toHex(data[n]) + toHex(data[n + 1]) + toHex(data[n + 2]);
+        }
+
+        clearSelection();
+        pushUndo();
+        pixels = next;
+        render();
+        save();
+    };
+
+    img.onerror = () => {
+        URL.revokeObjectURL(url);
+        alert("Could not open that image.");
+    };
+
+    img.src = url;
 }
 
 saveBtn.addEventListener("click", () => {
@@ -1262,3 +1687,4 @@ renderRecent();
 renderKeybinds();
 updateToolTitles();
 updateHistoryButtons();
+renderFrames();

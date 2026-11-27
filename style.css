@@ -1,5 +1,5 @@
 :root {
-     color-scheme: dark;
+    color-scheme: dark;
     --titlebar: #2b2b2b;
     --active: #2d4a63;
     --window: #353535;
@@ -323,7 +323,7 @@ header.titlebar {
     min-height: 0;
     line-height: 1.2;
 
-     background: linear-gradient(135deg, var(--titlebar), var(--panel-header), var(--titlebar));
+    background: linear-gradient(135deg, var(--titlebar), var(--panel-header), var(--titlebar));
 }
 
 .rainbow-text {
@@ -445,12 +445,12 @@ header.titlebar {
     min-height: 22px;
 }
 
-.model-body {
+.modal-body {
     max-height: 70vh;
     overflow-y: auto;
 }
 
-.model-body h3:not(:first-child) {
+.modal-body h3:not(:first-child) {
     margin-top: 14px;
 }
 
@@ -490,4 +490,63 @@ input[type="color"].theme-color {
 .menu-list button {
     padding: 8px 10px;
     text-align: left;
+}
+
+#openFileBtn,
+#saveFileBtn {
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.frame-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+}
+
+.frame-bar > button {
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.frame-strip {
+    display: flex;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    padding: 2px;
+}
+
+.frame-thumb {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    flex-shrink: 0;
+}
+
+.frame-thumb canvas {
+    width: 48px;
+    height: 48px;
+    background: #fff;
+    image-rendering: pixelated;
+    border: 1px solid var(--border);
+}
+
+.frame-thumb span {
+    font-size: 10px;
+    color: var(--text-dim);
+}
+
+.fps {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    flex-shrink: 0;
 }
