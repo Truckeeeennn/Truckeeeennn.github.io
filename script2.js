@@ -10,7 +10,10 @@ const RECENT_KEY = "pixoraRecent";
 const KEYS_KEY = "pixoraKeys";
 const THEME_KEY = "pixoraTheme";
 const MAX_HISTORY = 50;
+const MAX_HISTORY_BIG = 15;
+const BIG_SIZE = 256;
 const MAX_RECENT = 8;
+const SAVE_DELAY = 400;
 
 const DEFAULT_KEYS = {
     draw: "d",
@@ -41,30 +44,35 @@ const THEMES = {
         window: "#353535", titlebar: "#2b2b2b", panel: "#2b2929",
         panelHeader: "#323232", workspace: "#2a2a2a", border: "#232323",
         borderLight: "#4d4d4d", button: "#1d1d1d", buttonHover: "#525252",
+        buttonPressed: "#383636",
         active: "#2d4a63", text: "#d6d6d6", textDim: "#9a9a9a", highlight: "#3b8fc9"
     },
     Light: {
         window: "#e6e6e6", titlebar: "#d0d0d0", panel: "#f2f2f2",
         panelHeader: "#dcdcdc", workspace: "#cfcfcf", border: "#b5b5b5",
         borderLight: "#c8c8c8", button: "#ffffff", buttonHover: "#e0e0e0",
+        buttonPressed: "#c8c8c8",
         active: "#bcd7f0", text: "#222222", textDim: "#666666", highlight: "#1f7acb"
     },
     Ocean: {
         window: "#0f2a3d", titlebar: "#0a1f2e", panel: "#12354d",
         panelHeader: "#184563", workspace: "#0c2233", border: "#07151f",
         borderLight: "#2a5f80", button: "#0d2b40", buttonHover: "#1f5c82",
+        buttonPressed: "#16445f",
         active: "#1b6f9a", text: "#d4ecf7", textDim: "#7fb0cc", highlight: "#35c4ff"
     },
     Forest: {
         window: "#2b3a2b", titlebar: "#1f2b1f", panel: "#243324",
         panelHeader: "#2e422e", workspace: "#1b261b", border: "#121a12",
         borderLight: "#44614a", button: "#1a261a", buttonHover: "#3f6a45",
+        buttonPressed: "#2d4d32",
         active: "#3a7a47", text: "#dcefd8", textDim: "#92b08f", highlight: "#6fdc6f"
     },
     Sunset: {
         window: "#3a2530", titlebar: "#2a1722", panel: "#43283a",
         panelHeader: "#55304a", workspace: "#2a1822", border: "#1c0f16",
         borderLight: "#7a4560", button: "#2f1a27", buttonHover: "#8a4a5e",
+        buttonPressed: "#5e3342",
         active: "#b4513f", text: "#ffe6d6", textDim: "#d4a08c", highlight: "#ff9a4d"
     }
 };
@@ -79,6 +87,7 @@ const THEME_LABELS = {
     borderLight: "Dividers",
     button: "Buttons",
     buttonHover: "Button hover",
+    buttonPressed: "Button pressed",
     active: "Selected tool",
     text: "Text",
     textDim: "Dim text",
@@ -124,8 +133,11 @@ const frameStrip = document.getElementById("frameStrip");
 const addFrameBtn = document.getElementById("addFrameBtn");
 const dupFrameBtn = document.getElementById("dupFrameBtn");
 const delFrameBtn = document.getElementById("delFrameBtn");
+const delAllFramesBtn = document.getElementById("delAllFramesBtn");
 const fpsSelect = document.getElementById("fpsSelect");
 const gifBtn = document.getElementById("gifBtn");
+const toast = document.getElementById("toast");
+const colorCache = new Map();
 
 let size = 16;
 let pixels = [];
@@ -158,6 +170,31 @@ let theme = { ...THEMES.Dark };
 let frames = [];
 let currentFrame = 0;
 let thumbCanvases = [];
+let lastCell = null;
+let saveTimer = null;
+let toastTimer = null;
+
+function showToast(message) {
+    toast.textContent = message;
+    toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+        toast.hidden = true;
+    }, 4000);
+}
+
+function colorBytes(color) {
+    let rgb = colorCache.get(color);
+    if (!rgb) {
+        rgb = [
+            parseInt(color.slice(1, 3), 16),
+            parseInt(color.slice(3, 5), 16),
+            parseInt(color.slice(5, 7), 16)
+        ];
+        colorCache.set(color, rgb);
+    }
+    return rgb;
+}
 
 function blankPixels() {
     return new Array(size * size).fill(null);
@@ -186,9 +223,10 @@ function render() {
         const color = pixels[i];
         if (!color) continue;
         const n = i * 4;
-        data[n] = parseInt(color.slice(1, 3), 16);
-        data[n + 1] = parseInt(color.slice(3, 5), 16);
-        data[n + 2] = parseInt(color.slice(5, 7), 16);
+        const rgb = colorBytes(color);
+        data[n] = rgb[0];
+        data[n + 1] = rgb[1];
+        data[n + 2] = rgb[2];
         data[n + 3] = 255;
     }
     pixelCtx.putImageData(image, 0, 0);
@@ -196,28 +234,45 @@ function render() {
 
 function save() {
     frames[currentFrame] = pixels;
+    updateThumb();
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(storeNow, SAVE_DELAY);
+}
+
+function storeNow() {
+    clearTimeout(saveTimer);
+    frames[currentFrame] = pixels;
     try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify({ size, frames, current: currentFrame }));
     } catch (error) {
         console.error("Could not save:", error);
+        showToast("Could not auto-save. The drawing may be too big for the browser. Use Save file.");
     }
-    updateThumb();
+}
+
+function validData(data) {
+    const sizes = [...sizeSelect.options].map((option) => parseInt(option.value));
+    return data && sizes.includes(data.size) &&
+        Array.isArray(data.frames) &&
+        data.frames.length > 0 &&
+        data.frames.every((f) => Array.isArray(f) &&
+            f.length === data.size * data.size &&
+            f.every(isValidColor));
 }
 
 function load() {
     try {
         const data = JSON.parse(localStorage.getItem(STORAGE_KEY));
 
-        if (data && Array.isArray(data.frames) && data.frames.length > 0 &&
-            data.frames.every((f) => Array.isArray(f) && f.length === data.size * data.size)) {
+        if (validData(data)) {
             size = data.size;
             frames = data.frames;
-            currentFrame = clamp(data.current || 0, 0, frames.length - 1);
+            currentFrame = clamp(Number.isInteger(data.current) ? data.current : 0, 0, frames.length - 1);
             pixels = frames[currentFrame];
             return;
         }
 
-        if (data && data.pixels && data.size * data.size === data.pixels.length) {
+        if (data && validData({ size: data.size, frames: [data.pixels] })) {
             size = data.size;
             pixels = data.pixels;
             frames = [pixels];
@@ -429,7 +484,8 @@ function updateHistoryButtons() {
 
 function pushUndo() {
     undoStack.push(pixels.slice());
-    if (undoStack.length > MAX_HISTORY) undoStack.shift();
+    const limit = size >= BIG_SIZE ? MAX_HISTORY_BIG : MAX_HISTORY;
+    while (undoStack.length > limit) undoStack.shift();
     redoStack = [];
     updateHistoryButtons();
 }
@@ -512,6 +568,21 @@ function paintPixel(i) {
             }
         }
     }
+}
+
+function paintStroke(i) {
+    if (lastCell === null) {
+        paintPixel(i);
+    } else if (lastCell !== i) {
+        const r0 = Math.floor(lastCell / size);
+        const c0 = lastCell % size;
+        const r1 = Math.floor(i / size);
+        const c1 = i % size;
+        for (const [r, c] of linePoints(r0, c0, r1, c1)) {
+            paintPixel(r * size + c);
+        }
+    }
+    lastCell = i;
 }
 
 function floodFill(start) {
@@ -818,6 +889,7 @@ const actions = {
 
 grid.addEventListener("pointerdown", (e) => {
     if (spaceDown) return;
+    if (e.button !== 0) return;
     const i = indexFromPoint(e.clientX, e.clientY);
     if (i === null) return;
     e.preventDefault();
@@ -853,10 +925,13 @@ grid.addEventListener("pointerdown", (e) => {
     }
 
     isDrawing = true;
-    paintPixel(i);
+    lastCell = null;
+    paintStroke(i);
 });
 
 window.addEventListener("pointerup", () => {
+    lastCell = null;
+
     if (selDrag !== null) {
         if (selDrag.mode === "move") save();
         selDrag = null;
@@ -880,6 +955,7 @@ window.addEventListener("pointercancel", () => {
     selDrag = null;
     isDrawing = false;
     isPanning = false;
+    lastCell = null;
 });
 
 toolButtons.forEach((btn) => {
@@ -907,8 +983,9 @@ brushSelect.addEventListener("change", () => brushSelect.blur());
 mirrorSelect.addEventListener("change", () => mirrorSelect.blur());
 
 sizeSelect.addEventListener("change", () => {
-    const hasDrawing = pixels.some((p) => p !== null);
-    if (hasDrawing && !confirm("Changing the size will clear your drawing. Continue?")) {
+    syncFrame();
+    const hasDrawing = frames.some((f) => f.some((p) => p !== null));
+    if (hasDrawing && !confirm("Changing the size will clear all your frames. Continue?")) {
         sizeSelect.value = size;
         return;
     }
@@ -1008,9 +1085,10 @@ function drawThumb(canvas, data) {
         const color = data[i];
         if (!color) continue;
         const n = i * 4;
-        d[n] = parseInt(color.slice(1, 3), 16);
-        d[n + 1] = parseInt(color.slice(3, 5), 16);
-        d[n + 2] = parseInt(color.slice(5, 7), 16);
+        const rgb = colorBytes(color);
+        d[n] = rgb[0];
+        d[n + 1] = rgb[1];
+        d[n + 2] = rgb[2];
         d[n + 3] = 255;
     }
     ctx.putImageData(image, 0, 0);
@@ -1046,6 +1124,7 @@ function renderFrames() {
     });
 
     delFrameBtn.disabled = frames.length === 1;
+    delAllFramesBtn.disabled = frames.length === 1;
 
     const active = frameStrip.children[currentFrame];
     if (active) active.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -1084,6 +1163,22 @@ function deleteFrame() {
     frames.splice(currentFrame, 1);
     currentFrame = Math.min(currentFrame, frames.length - 1);
     pixels = frames[currentFrame];
+    clearSelection();
+    undoStack = [];
+    redoStack = [];
+    updateHistoryButtons();
+    render();
+    save();
+    renderFrames();
+}
+
+function deleteAllFrames() {
+    if (frames.length === 1) return;
+    if (!confirm("Delete all frames? Only one blank frame will be left.")) return;
+
+    currentFrame = 0;
+    frames = [blankPixels()];
+    pixels = frames[0];
     clearSelection();
     undoStack = [];
     redoStack = [];
@@ -1272,16 +1367,8 @@ function loadFile(file) {
     reader.onload = () => {
         try {
             const data = JSON.parse(reader.result);
-            const sizes = [...sizeSelect.options].map((option) => parseInt(option.value));
 
-            const valid = data && sizes.includes(data.size) &&
-                Array.isArray(data.frames) &&
-                data.frames.length > 0 &&
-                data.frames.every((f) => Array.isArray(f) &&
-                    f.length === data.size * data.size &&
-                    f.every(isValidColor));
-
-            if (!valid) {
+            if (!validData(data)) {
                 alert("That file isn't a valid Pixora drawing.");
                 return;
             }
@@ -1325,6 +1412,7 @@ importBtn.addEventListener("click", () => imageInput.click());
 addFrameBtn.addEventListener("click", addFrame);
 dupFrameBtn.addEventListener("click", duplicateFrame);
 delFrameBtn.addEventListener("click", deleteFrame);
+delAllFramesBtn.addEventListener("click", deleteAllFrames);
 gifBtn.addEventListener("click", exportGif);
 fpsSelect.addEventListener("change", () => fpsSelect.blur());
 
@@ -1575,12 +1663,13 @@ grid.addEventListener("pointermove", (e) => {
         return;
     }
 
-    if (isDrawing) paintPixel(i);
+    if (isDrawing) paintStroke(i);
 });
 
 grid.addEventListener("pointerleave", () => {
     hoverX = null;
     hoverY = null;
+    lastCell = null;
     showHighlight(null);
 });
 
@@ -1601,6 +1690,14 @@ window.addEventListener("pointermove", (e) => {
 window.addEventListener("pointerup", () => {
     isPanning = false;
 });
+
+window.addEventListener("blur", () => {
+    spaceDown = false;
+    isPanning = false;
+    canvasArea.classList.remove("panning");
+});
+
+window.addEventListener("pagehide", storeNow);
 
 document.addEventListener("keyup", (e) => {
     if (e.code === "Space") {
