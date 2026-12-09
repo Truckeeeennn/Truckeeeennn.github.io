@@ -24,6 +24,11 @@ const DEFAULT_KEYS = {
     circle: "c",
     triangle: "t",
     select: "s",
+    line: "l",
+    fillrect: "w",
+    fillcircle: "o",
+    replace: "x",
+    shade: "h",
     resetView: "0"
 };
 
@@ -36,6 +41,11 @@ const KEY_LABELS = {
     circle: "Circle outline",
     triangle: "Triangle outline",
     select: "Select & move",
+    line: "Line",
+    fillrect: "Filled square",
+    fillcircle: "Filled circle",
+    replace: "Replace color",
+    shade: "Shade (hold Shift to darken)",
     resetView: "Reset view"
 };
 
@@ -109,7 +119,7 @@ const actionButtons = document.querySelectorAll("[data-action]");
 const brushSelect = document.getElementById("brushSelect");
 const mirrorSelect = document.getElementById("mirrorSelect");
 const canvasArea = document.querySelector(".canvas-area");
-const SHAPE_TOOLS = ["rect", "circle", "triangle"];
+const SHAPE_TOOLS = ["rect", "circle", "triangle", "line", "fillrect", "fillcircle"];
 const pixelCanvas = document.getElementById("pixelCanvas");
 const pixelCtx = pixelCanvas.getContext("2d");
 const cellHighlight = document.getElementById("cellHighlight");
@@ -137,6 +147,12 @@ const delAllFramesBtn = document.getElementById("delAllFramesBtn");
 const fpsSelect = document.getElementById("fpsSelect");
 const gifBtn = document.getElementById("gifBtn");
 const toast = document.getElementById("toast");
+const opacitySlider = document.getElementById("opacitySlider");
+const opacityValue = document.getElementById("opacityValue");
+const zoomValue = document.getElementById("zoomValue");
+const zoomInBtn = document.getElementById("zoomInBtn");
+const zoomOutBtn = document.getElementById("zoomOutBtn");
+const zoomFitBtn = document.getElementById("zoomFitBtn");
 const colorCache = new Map();
 
 let size = 16;
@@ -171,6 +187,8 @@ let frames = [];
 let currentFrame = 0;
 let thumbCanvases = [];
 let lastCell = null;
+let shadeDirection = 1;
+let shadeTouched = new Set();
 let saveTimer = null;
 let toastTimer = null;
 
@@ -189,7 +207,8 @@ function colorBytes(color) {
         rgb = [
             parseInt(color.slice(1, 3), 16),
             parseInt(color.slice(3, 5), 16),
-            parseInt(color.slice(5, 7), 16)
+            parseInt(color.slice(5, 7), 16),
+            color.length === 9 ? parseInt(color.slice(7, 9), 16) : 255
         ];
         colorCache.set(color, rgb);
     }
@@ -208,11 +227,10 @@ function buildGrid() {
 function renderCell(i) {
     const x = i % size;
     const y = Math.floor(i / size);
+    pixelCtx.clearRect(x, y, 1, 1);
     if (pixels[i]) {
         pixelCtx.fillStyle = pixels[i];
         pixelCtx.fillRect(x, y, 1, 1);
-    } else {
-        pixelCtx.clearRect(x, y, 1, 1);
     }
 }
 
@@ -227,7 +245,7 @@ function render() {
         data[n] = rgb[0];
         data[n + 1] = rgb[1];
         data[n + 2] = rgb[2];
-        data[n + 3] = 255;
+        data[n + 3] = rgb[3];
     }
     pixelCtx.putImageData(image, 0, 0);
 }
@@ -523,6 +541,26 @@ function setColor(color) {
     if (tool === "erase" || tool === "pick") setTool("draw");
 }
 
+function updateOpacityLabel() {
+    opacityValue.textContent = opacitySlider.value + "%";
+}
+
+function setOpacity(percent) {
+    opacitySlider.value = percent;
+    updateOpacityLabel();
+}
+
+function currentColor() {
+    const alpha = Math.round((parseInt(opacitySlider.value) / 100) * 255);
+    if (alpha >= 255) return colorPicker.value;
+    return colorPicker.value + toHex(alpha);
+}
+
+function pickColor(color) {
+    colorPicker.value = color.slice(0, 7);
+    setOpacity(color.length === 9 ? Math.round((parseInt(color.slice(7, 9), 16) / 255) * 100) : 100);
+}
+
 function indexFromPoint(x, y) {
     const rect = pixelCanvas.getBoundingClientRect();
     const col = Math.floor(((x - rect.left) / rect.width) * size);
@@ -553,7 +591,7 @@ function setPixel(i, value) {
 }
 
 function paintPixel(i) {
-    const value = tool === "erase" ? null : colorPicker.value;
+    const value = tool === "erase" ? null : currentColor();
     const brush = parseInt(brushSelect.value);
     const row = Math.floor(i / size);
     const col = i % size;
@@ -564,7 +602,8 @@ function paintPixel(i) {
             const c = col + dc;
             if (r >= size || c >= size) continue;
             for (const j of mirrorIndexes(r * size + c)) {
-                setPixel(j, value);
+                if (tool === "shade") shadePixel(j);
+                else setPixel(j, value);
             }
         }
     }
@@ -587,7 +626,7 @@ function paintStroke(i) {
 
 function floodFill(start) {
     const target = pixels[start];
-    const replacement = colorPicker.value;
+    const replacement = currentColor();
     if (target === replacement) return;
 
     const stack = [start];
@@ -602,6 +641,27 @@ function floodFill(start) {
         if (x < size - 1) stack.push(i + 1);
         if (y > 0) stack.push(i - size);
         if (y < size - 1) stack.push(i + size);
+    }
+}
+
+function shadeColor(hex, amount) {
+    const rgb = colorBytes(hex);
+    return "#" + rgb.slice(0, 3).map((v) => toHex(clamp(v + amount, 0, 255))).join("") + hex.slice(7);
+}
+
+function shadePixel(i) {
+    if (!pixels[i] || shadeTouched.has(i)) return;
+    shadeTouched.add(i);
+    setPixel(i, shadeColor(pixels[i], shadeDirection * 24));
+}
+
+function replaceColor(start) {
+    const target = pixels[start];
+    const replacement = currentColor();
+    if (target === replacement) return;
+
+    for (let i = 0; i < pixels.length; i++) {
+        if (pixels[i] === target) pixels[i] = replacement;
     }
 }
 
@@ -676,6 +736,28 @@ function trianglePoints(r0, c0, r1, c1) {
     ];
 }
 
+function filledRectPoints(r0, c0, r1, c1) {
+    const points = [];
+    for (let r = Math.min(r0, r1); r <= Math.max(r0, r1); r++) {
+        for (let c = Math.min(c0, c1); c <= Math.max(c0, c1); c++) {
+            points.push([r, c]);
+        }
+    }
+    return points;
+}
+
+function filledCirclePoints(r0, c0, r1, c1) {
+    const radius = Math.round(Math.hypot(r1 - r0, c1 - c0));
+    const limit = radius * radius + radius;
+    const points = [];
+    for (let r = Math.max(0, r0 - radius); r <= Math.min(size - 1, r0 + radius); r++) {
+        for (let c = Math.max(0, c0 - radius); c <= Math.min(size - 1, c0 + radius); c++) {
+            if ((r - r0) ** 2 + (c - c0) ** 2 <= limit) points.push([r, c]);
+        }
+    }
+    return points;
+}
+
 function shapePoints(start, end) {
     const r0 = Math.floor(start / size);
     const c0 = start % size;
@@ -686,6 +768,9 @@ function shapePoints(start, end) {
     if (tool === "rect") points = rectPoints(r0, c0, r1, c1);
     if (tool === "circle") points = circlePoints(r0, c0, r1, c1);
     if (tool === "triangle") points = trianglePoints(r0, c0, r1, c1);
+    if (tool === "line") points = linePoints(r0, c0, r1, c1);
+    if (tool === "fillrect") points = filledRectPoints(r0, c0, r1, c1);
+    if (tool === "fillcircle") points = filledCirclePoints(r0, c0, r1, c1);
 
     return points
         .filter(([r, c]) => r >= 0 && r < size && c >= 0 && c < size)
@@ -699,9 +784,10 @@ function drawShape(end) {
     }
 
     previewCells = shapePoints(shapeStart, end).flatMap(mirrorIndexes);
+    const color = currentColor();
 
     for (const i of previewCells) {
-        pixels[i] = colorPicker.value;
+        pixels[i] = color;
         renderCell(i);
     }
 }
@@ -895,7 +981,7 @@ grid.addEventListener("pointerdown", (e) => {
     e.preventDefault();
 
     if (tool === "pick") {
-        if (pixels[i]) setColor(pixels[i]);
+        if (pixels[i]) pickColor(pixels[i]);
         setTool("draw");
         return;
     }
@@ -916,6 +1002,13 @@ grid.addEventListener("pointerdown", (e) => {
         return;
     }
 
+    if (tool === "replace") {
+        replaceColor(i);
+        render();
+        save();
+        return;
+    }
+
     if (SHAPE_TOOLS.includes(tool)) {
         shapeStart = i;
         shapeBase = pixels.slice();
@@ -926,6 +1019,8 @@ grid.addEventListener("pointerdown", (e) => {
 
     isDrawing = true;
     lastCell = null;
+    shadeTouched = new Set();
+    shadeDirection = e.shiftKey ? -1 : 1;
     paintStroke(i);
 });
 
@@ -978,6 +1073,13 @@ clearBtn.addEventListener("click", () => {
 });
 
 gridToggle.addEventListener("change", applyView);
+
+opacitySlider.addEventListener("input", updateOpacityLabel);
+opacitySlider.addEventListener("pointerup", () => opacitySlider.blur());
+
+zoomInBtn.addEventListener("click", () => zoomCenter(1.25));
+zoomOutBtn.addEventListener("click", () => zoomCenter(1 / 1.25));
+zoomFitBtn.addEventListener("click", resetView);
 
 brushSelect.addEventListener("change", () => brushSelect.blur());
 mirrorSelect.addEventListener("change", () => mirrorSelect.blur());
@@ -1089,7 +1191,7 @@ function drawThumb(canvas, data) {
         d[n] = rgb[0];
         d[n + 1] = rgb[1];
         d[n + 2] = rgb[2];
-        d[n + 3] = 255;
+        d[n + 3] = rgb[3];
     }
     ctx.putImageData(image, 0, 0);
 }
@@ -1249,12 +1351,19 @@ function lzwEncode(indices, minCodeSize) {
     return bytes;
 }
 
+function gifColor(color) {
+    if (!color) return null;
+    if (color.length === 9 && parseInt(color.slice(7, 9), 16) < 128) return null;
+    return color.slice(0, 7);
+}
+
 function exportGif() {
     syncFrame();
 
     const used = new Set();
     frames.forEach((f) => f.forEach((c) => {
-        if (c) used.add(c);
+        const g = gifColor(c);
+        if (g) used.add(g);
     }));
 
     const reduce = used.size > 255;
@@ -1320,7 +1429,7 @@ function exportGif() {
         for (let y = 0; y < width; y++) {
             const row = Math.floor(y / scale) * size;
             for (let x = 0; x < width; x++) {
-                const color = frame[row + Math.floor(x / scale)];
+                const color = gifColor(frame[row + Math.floor(x / scale)]);
                 indices[y * width + x] = color ? palette.get(fix(color)) : 0;
             }
         }
@@ -1358,7 +1467,7 @@ function saveFile() {
 }
 
 function isValidColor(color) {
-    return color === null || (typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color));
+    return color === null || (typeof color === "string" && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(color));
 }
 
 function loadFile(file) {
@@ -1501,7 +1610,7 @@ document.addEventListener("keydown", (e) => {
         return;
     }
 
-    if (e.target.tagName === "SELECT") return;
+    if (e.target.tagName === "SELECT" || e.target.type === "range") return;
     if (!settingsModal.hidden) {
         if (e.key === "Escape") {
             const openSub = [...subModals].find((modal) => !modal.hidden);
@@ -1547,6 +1656,10 @@ document.addEventListener("keydown", (e) => {
         copyPixels();
     } else if (ctrl && key === "v") {
         pastePixels();
+    } else if (!ctrl && (key === "+" || key === "=")) {
+        zoomCenter(1.25);
+    } else if (!ctrl && (key === "-" || key === "_")) {
+        zoomCenter(1 / 1.25);
     } else if (!ctrl) {
         const action = Object.keys(keybinds).find((name) => keybinds[name] === key);
         if (action === "resetView") resetView();
@@ -1572,13 +1685,18 @@ function minCellDev() {
 
 function maxCellDev() {
     const dpr = window.devicePixelRatio || 1;
-    return Math.max(fitCellDev(), Math.floor((8192 * dpr) / size));
+    return Math.max(fitCellDev(), Math.floor((32768 * dpr) / size));
 }
 
 function applyView() {
     const dpr = window.devicePixelRatio || 1;
     const cellCss = cellDev / dpr;
     const fullCss = size * cellCss;
+    const margin = 48;
+    const maxX = canvasArea.clientWidth / 2 + fullCss / 2 - margin;
+    const maxY = canvasArea.clientHeight / 2 + fullCss / 2 - margin;
+    panX = clamp(panX, -maxX, maxX);
+    panY = clamp(panY, -maxY, maxY);
     const offsetX = Math.round(panX * dpr) / dpr;
     const offsetY = Math.round(panY * dpr) / dpr;
     const lineCss = 1 / dpr;
@@ -1593,6 +1711,7 @@ function applyView() {
     grid.classList.toggle("lines", gridToggle.checked && cellDev >= 4);
     refreshHighlight();
     showSelection();
+    zoomValue.textContent = Math.round((cellDev / fitCellDev()) * 100) + "%";
 }
 
 function resetView() {
@@ -1627,19 +1746,40 @@ function showHighlight(i) {
     cellHighlight.style.top = `${row * cellCss}px`;
 }
 
+function zoomAt(x, y, factor) {
+    const rect = pixelCanvas.getBoundingClientRect();
+    const dx = x - (rect.left + rect.width / 2);
+    const dy = y - (rect.top + rect.height / 2);
+    const old = cellDev;
+    let next = factor > 1
+        ? Math.max(old + 1, Math.round(old * factor))
+        : Math.min(old - 1, Math.round(old * factor));
+    next = clamp(next, minCellDev(), maxCellDev());
+    if (next === old) return;
+    const ratio = next / old;
+    panX += dx * (1 - ratio);
+    panY += dy * (1 - ratio);
+    cellDev = next;
+    autoFit = false;
+    applyView();
+}
+
+function zoomCenter(factor) {
+    const rect = canvasArea.getBoundingClientRect();
+    zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, factor);
+}
+
 canvasArea.addEventListener("wheel", (e) => {
     e.preventDefault();
-    autoFit = false;
-    if (e.deltaY < 0) {
-        cellDev = Math.min(maxCellDev(), Math.max(cellDev + 1, Math.round(cellDev * 1.15)));
-    } else {
-        cellDev = Math.max(minCellDev(), Math.min(cellDev - 1, Math.round(cellDev / 1.15)));
-    }
-    applyView();
+    zoomAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.15 : 1 / 1.15);
 }, { passive: false });
 
+canvasArea.addEventListener("mousedown", (e) => {
+    if (e.button === 1) e.preventDefault();
+});
+
 canvasArea.addEventListener("pointerdown", (e) => {
-    if (!spaceDown) return;
+    if (!spaceDown && e.button !== 1) return;
     e.preventDefault();
     isPanning = true;
     lastX = e.clientX;
@@ -1785,3 +1925,4 @@ renderKeybinds();
 updateToolTitles();
 updateHistoryButtons();
 renderFrames();
+updateOpacityLabel();
