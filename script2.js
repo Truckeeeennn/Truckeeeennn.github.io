@@ -147,6 +147,9 @@ const delAllFramesBtn = document.getElementById("delAllFramesBtn");
 const fpsSelect = document.getElementById("fpsSelect");
 const gifBtn = document.getElementById("gifBtn");
 const toast = document.getElementById("toast");
+const pngScaleSelect = document.getElementById("pngScale");
+const playBtn = document.getElementById("playBtn");
+const pixelInfo = document.getElementById("pixelInfo");
 const opacitySlider = document.getElementById("opacitySlider");
 const opacityValue = document.getElementById("opacityValue");
 const zoomValue = document.getElementById("zoomValue");
@@ -191,6 +194,9 @@ let shadeDirection = 1;
 let shadeTouched = new Set();
 let saveTimer = null;
 let toastTimer = null;
+let playing = false;
+let playTimer = null;
+let playIndex = 0;
 
 function showToast(message) {
     toast.textContent = message;
@@ -234,11 +240,11 @@ function renderCell(i) {
     }
 }
 
-function render() {
+function render(source = pixels) {
     const image = pixelCtx.createImageData(size, size);
     const data = image.data;
-    for (let i = 0; i < pixels.length; i++) {
-        const color = pixels[i];
+    for (let i = 0; i < source.length; i++) {
+        const color = source[i];
         if (!color) continue;
         const n = i * 4;
         const rgb = colorBytes(color);
@@ -993,7 +999,7 @@ grid.addEventListener("pointerdown", (e) => {
 
     pushUndo();
 
-    if (tool !== "erase") addRecent(colorPicker.value);
+    if (tool !== "erase" && tool !== "shade") addRecent(colorPicker.value);
 
     if (tool === "fill") {
         floodFill(i);
@@ -1290,6 +1296,54 @@ function deleteAllFrames() {
     renderFrames();
 }
 
+function markFramethumb(index) {
+    [...frameStrip.children].forEach((btn, n) => {
+        btn.classList.toggle("active", n === index);
+    });
+}
+
+function startPlayTimer() {
+    clearInterval(playTimer);
+    playTimer = setInterval(playTick, Math.round(1000 / parseInt(fpsSelect.value)));
+}
+
+function playTick() {
+    if (frames.length < 2) {
+        stopPlay();
+        return;
+    }
+    playIndex = (playIndex + 1) % frames.length;
+    render(frames[playIndex]);
+    markFramethumb(playIndex);
+}
+
+function startPlay() {
+    if (frames.length < 2) {
+        showToast("Add at least 2 frames to play the animation.");
+        return;
+    }
+    syncFrame();
+    clearSelection();
+    playing = true;
+    playIndex = currentFrame;
+    playBtn.textContent = "Stop";
+    startPlayTimer();
+}
+
+function stopPlay() {
+    if (!playing) return;
+    playing = false;
+    clearInterval(playTimer);
+    playBtn.textContent = "Play frames";
+    render();
+    markFramethumb(currentFrame);
+}
+
+function togglePlay() {
+    if (playing) stopPlay();
+    else startPlay();
+}
+
 function quantizeColor(hex) {
     const level = (v) => Math.round((v / 255) * 5) * 51;
     const r = level(parseInt(hex.slice(1, 3), 16));
@@ -1523,7 +1577,25 @@ dupFrameBtn.addEventListener("click", duplicateFrame);
 delFrameBtn.addEventListener("click", deleteFrame);
 delAllFramesBtn.addEventListener("click", deleteAllFrames);
 gifBtn.addEventListener("click", exportGif);
-fpsSelect.addEventListener("change", () => fpsSelect.blur());
+fpsSelect.addEventListener("change", () => {
+    fpsSelect.blur();
+    if (playing) startPlayTimer();
+});
+
+pngScaleSelect.addEventListener("change", () => pngScaleSelect.blur());
+
+playBtn.addEventListener("click", () => {
+    togglePlay();
+    playBtn.blur();
+});
+
+document.addEventListener("pointerdown", (e) => {
+    if (playing && e.target !== playBtn && e.target !== fpsSelect) stopPlay();
+}, true);
+
+document.addEventListener("keydown", () => {
+    if (playing) stopPlay();
+}, true);
 
 imageInput.addEventListener("change", () => {
     const file = imageInput.files[0];
@@ -1584,7 +1656,16 @@ function importImage(file) {
 }
 
 saveBtn.addEventListener("click", () => {
-    const scale = Math.max(1, Math.floor(640 / size));
+    let scale = pngScaleSelect.value === "auto"
+        ? Math.max(1, Math.floor(640 / size))
+        : parseInt(pngScaleSelect.value);
+
+    const maxScale = Math.max(1, Math.floor(4096 / size));
+    if (scale > maxScale) {
+        scale = maxScale;
+        showToast(`That is too big for this canvas, so the PNG uses x${scale}.`);
+    }
+
     const canvas = document.createElement("canvas");
     canvas.width = size * scale;
     canvas.height = size * scale;
@@ -1722,12 +1803,23 @@ function resetView() {
     applyView();
 }
 
+function showPosition(i) {
+    if (i === null) {
+        pixelInfo.textContent = "-";
+        return;
+    }
+    pixelInfo.textContent = `x: ${(i % size) + 1}, y: ${Math.floor(i / size) + 1}`;
+}
+
 function refreshHighlight() {
     if (hoverX === null) {
         showHighlight(null);
+        showPosition(null);
         return;
     }
-    showHighlight(indexFromPoint(hoverX, hoverY));
+    const i = indexFromPoint(hoverX, hoverY);
+    showHighlight(i);
+    showPosition(i);
 }
 
 function showHighlight(i) {
@@ -1774,23 +1866,12 @@ canvasArea.addEventListener("wheel", (e) => {
     zoomAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.15 : 1 / 1.15);
 }, { passive: false });
 
-canvasArea.addEventListener("mousedown", (e) => {
-    if (e.button === 1) e.preventDefault();
-});
-
-canvasArea.addEventListener("pointerdown", (e) => {
-    if (!spaceDown && e.button !== 1) return;
-    e.preventDefault();
-    isPanning = true;
-    lastX = e.clientX;
-    lastY = e.clientY;
-});
-
 grid.addEventListener("pointermove", (e) => {
     hoverX = e.clientX;
     hoverY = e.clientY;
     const i = indexFromPoint(e.clientX, e.clientY);
     showHighlight(i);
+    showPosition(i);
     if (i === null) return;
 
     if (selDrag !== null) {
@@ -1811,6 +1892,7 @@ grid.addEventListener("pointerleave", () => {
     hoverY = null;
     lastCell = null;
     showHighlight(null);
+    showPosition(null);
 });
 
 window.addEventListener("resize", () => {
@@ -1925,4 +2007,3 @@ renderKeybinds();
 updateToolTitles();
 updateHistoryButtons();
 renderFrames();
-updateOpacityLabel();

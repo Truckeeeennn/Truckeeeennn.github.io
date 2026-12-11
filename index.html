@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -29,6 +28,14 @@
         <input type="file" id="fileInput" accept=".json,application/json" hidden>
         <button id="importBtn" title="Turn an image into pixel art">Import image</button>
         <input type="file" id="imageInput" accept="image/*" hidden>
+        <select id="pngScale" title="PNG size">
+            <option value="auto" selected>Auto size</option>
+            <option value="1">1x</option>
+            <option value="2">2x</option>
+            <option value="4">4x</option>
+            <option value="8">8x</option>
+            <option value="16">16x</option>
+        </select>
         <button id="saveBtn" title="Export as transparent PNG">Save PNG</button>
     </div>
 
@@ -64,7 +71,7 @@
                 <h2>Color</h2>
                 <div class="docker-body">
                     <input type="color" id="colorPicker" value="#ff0055">
-                    
+
                     <div>
                         <div class="row">
                             <span>Opacity</span>
@@ -119,6 +126,10 @@
                             <option value="both">Both</option>
                         </select>
                     </label>
+                    <div class="row">
+                        Position
+                        <span id="pixelInfo">-</span>
+                    </div>
                 </div>
             </section>
 
@@ -143,6 +154,7 @@
         <button id="dupFrameBtn" title="Copy this frame">Duplicate</button>
         <button id="delFrameBtn" title="Delete this frame">Delete</button>
         <button id="delAllFramesBtn" title="Delete all frames">Delete all</button>
+        <button id="playBtn" title="Play animation">Play frames</button>
         <label class="fps">
             Speed
             <select id="fpsSelect">
@@ -206,7 +218,6 @@
                 <button class="modal-close" title="Close (Esc)" aria-label="Close"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-circle-x preview-icon"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg></button>
             </div>
             <div class="modal-body">
-           
             </div>
         </div>
     </div>
